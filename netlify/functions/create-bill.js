@@ -1,3 +1,37 @@
+function escapeTg(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function formatWaPhone(raw) {
+  let digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (digits.startsWith('0')) digits = '60' + digits.slice(1);
+  else if (digits && !digits.startsWith('60') && digits.length <= 10) digits = '60' + digits;
+  return digits;
+}
+
+async function sendTelegramAlert(text) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true
+      })
+    });
+  } catch (err) {
+    console.warn('Telegram alert error:', err.message);
+  }
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: JSON.stringify({ error: 'Method Not Allowed' }) };
@@ -10,6 +44,7 @@ exports.handler = async (event) => {
       nama,
       phone,
       email,
+      model_kenderaan,
       pakej,
       jumlah,
       kaedah_bayaran,
@@ -99,21 +134,29 @@ exports.handler = async (event) => {
     const supabaseUrl = process.env.SUPABASE_URL;
     const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
     if (booking_id && supabaseUrl && supabaseKey) {
-      const headers = {
-        'Content-Type': 'application/json',
-        apikey: supabaseKey
-      };
-      // Hanya guna Authorization: Bearer jika guna kunci lama (JWT eyJ...)
-      if (!supabaseKey.startsWith('sb_')) {
-        headers.Authorization = `Bearer ${supabaseKey}`;
-      }
-
+      const headers = { 'Content-Type': 'application/json', apikey: supabaseKey };
+      if (!supabaseKey.startsWith('sb_')) headers.Authorization = `Bearer ${supabaseKey}`;
       await fetch(`${supabaseUrl}/rest/v1/bookings?id=eq.${encodeURIComponent(booking_id)}`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({ bill_code: billCode, payment_status: 'PENDING' })
       });
     }
+
+    // Hantar notifikasi Telegram ke fon admin / grup staf
+    const waPhone = formatWaPhone(phone);
+    await sendTelegramAlert(
+      `🚨 <b>TEMPAHAN BARU MASUK (#${escapeTg(orderId)})</b>\n` +
+      `━━━━━━━━━━━━━━━━━━\n` +
+      `👤 <b>Pelanggan:</b> ${escapeTg(nama)}\n` +
+      `📱 <b>WhatsApp:</b> https://wa.me/${waPhone} (${escapeTg(phone)})\n` +
+      `🚘 <b>Kenderaan:</b> ${escapeTg(model_kenderaan || '-')} (<b>${escapeTg(plat_no || '-')}</b>)\n` +
+      `📅 <b>Slot:</b> ${escapeTg(tarikh_slot)} @ ${escapeTg(masa_slot)}\n` +
+      `📦 <b>Pakej:</b> ${escapeTg(pakej)}\n` +
+      `💰 <b>Bayaran Kini:</b> RM ${Number(jumlah).toFixed(2)} (${escapeTg(kaedah_bayaran)})\n` +
+      `🧾 <b>Bill Code:</b> <code>${escapeTg(billCode)}</code>\n` +
+      `⏳ <b>Status:</b> MENUNGGU BAYARAN`
+    );
 
     return {
       statusCode: 200,
